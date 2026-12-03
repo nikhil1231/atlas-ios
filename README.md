@@ -27,8 +27,17 @@ Xcode 15+ with a suitable iOS SDK. No third-party iOS dependencies or local back
 - **Siri and Shortcuts**: "Tell Atlas …" files a thought and says what happened; "What's on today in
   Atlas" reads out the day; "Talk to Atlas" opens voice.
 - **Share sheet**: send a link or text (plus a note) to Atlas from any app.
+- **Notifications** (Settings → Notifications): alerts are scheduled on the phone from Atlas's to-dos (reminder
+  time, or deadline at a default time), calendar events and overdue people, so they fire with the app closed
+  and the server unreachable. A to-do that's due or overdue and not done nags again every day at a set time until
+  it's ticked or snoozed. Press and hold one for Done / Snooze / Open buttons that call Atlas. Master switch,
+  nag time, default time, quiet hours, which kinds, snooze presets and a permission row are all there. iOS keeps
+  64 pending notifications, so the soonest are scheduled and topped up on every read (open, `/events`,
+  background refresh, silent push).
 - **Apple Reminders sync** (Settings → Reminders): EventKit does what the Atlas Sync Shortcut did,
-  both ways, on open, whenever Reminders changes, straight after a capture and in the background.
+  both ways, on every open, whenever Reminders changes, straight after a capture, in the background and when
+  Atlas's server sends a silent push. The list is a mirror without alarms (the app's notifications alert), unless
+  "Reminders app also alerts" is on. Settings shows when it last tried.
 - Voice, text capture, Activity, the notification inbox and Live Activities, as before.
 
 Direct changes go through `POST /api/mobile/operations` and live updates through

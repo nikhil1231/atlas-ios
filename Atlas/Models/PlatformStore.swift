@@ -11,6 +11,8 @@ final class PlatformStore: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var errors: [String: String] = [:]
     @Published private(set) var updatedAt: Date?
+    /// Which sources ("Everything", "Calendar", "Dashboard") have loaded at least once: notifications are only planned from data that did.
+    private(set) var loaded: Set<String> = []
     /// Item, pending-question or capture ID → the tracked request changing it (or "Sending…").
     @Published private(set) var pending: [String: String] = [:]
     @Published private(set) var projects: [String: ProjectView] = [:]
@@ -26,7 +28,7 @@ final class PlatformStore: ObservableObject {
     func reset() {
         generation = UUID(); readSerial += 1
         items = []; day = nil; calendar = []; dashboard = nil; errors = [:]; updatedAt = nil
-        pending = [:]; operationIDs = [:]; loading = false; verifiedAt = [:]; projects = [:]; details = [:]
+        pending = [:]; operationIDs = [:]; loading = false; verifiedAt = [:]; projects = [:]; details = [:]; loaded = []
     }
 
     /// Coalesces: a refresh asked for while one is running runs once more afterwards.
@@ -67,6 +69,7 @@ final class PlatformStore: ObservableObject {
                 if key == "Today" { day = try data.decode(PlatformDay.self) }
                 if key == "Calendar" { calendar = try data.decode([CalendarEntry].self) }
                 if key == "Dashboard" { dashboard = try data.decode(Dashboard.self) }
+                loaded.insert(key)
                 verifiedAt[key] = snapshot.verifiedAt.flatMap(parseISODate)
                 updatedAt = verifiedAt.values.min()
                 errors[key] = snapshot.freshness == "fresh" && snapshot.error == nil ? nil

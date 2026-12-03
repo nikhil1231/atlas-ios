@@ -17,7 +17,7 @@
 <key>AtlasKeychainGroup</key><string>$(ATLAS_KEYCHAIN_GROUP)</string>
 <key>AtlasPushEnvironment</key><string>$(ATLAS_PUSH_ENVIRONMENT)</string>
 <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>ing.nikhil.noodle.refresh</string></array>
-<key>UIBackgroundModes</key><array><string>fetch</string></array>
+<key>UIBackgroundModes</key><array><string>fetch</string><string>remote-notification</string></array>
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 <key>UILaunchScreen</key><dict/>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>

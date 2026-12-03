@@ -28,6 +28,8 @@ final class AppModel: ObservableObject {
     let voice = VoiceSession()
     let platform = PlatformStore()
     let reminders = ReminderSync()
+    /// The app's own notifications, scheduled on the phone from Atlas's items.
+    let alerts = LocalNotifications()
     @Published var openProjectID: String?
     @Published var openItemID: String?
     private var finishedCaptures: Set<String> = []
@@ -52,9 +54,12 @@ final class AppModel: ObservableObject {
             Task { await engine?.merge(request) }
         }
         reminders.api = { [weak self] in self?.credentials.isConfigured == true ? self?.api : nil }
+        reminders.alarms = { [weak self] in self?.alerts.prefs.mirrorAlarms ?? false }
+        reminders.ownsMorning = { [weak self] in self?.alerts.ownsDailyNudge ?? false }
         platform.onRefreshed = { [weak self] in
             guard let self else { return }
             WidgetBridge.publish(self.platform)
+            self.rescheduleAlerts()
         }
         ForegroundNotificationPolicy.shared.shouldSuppress = { [weak self] info in
             guard let self else { return false }
@@ -152,12 +157,24 @@ final class AppModel: ObservableObject {
         }
         sync = engine
     }
+    /// Re-plans the phone's notifications from what Atlas has just said. A source that hasn't loaded is left as it was.
+    func rescheduleAlerts() {
+        guard credentials.isConfigured, !loadingCredentials else { return }
+        alerts.update(items: platform.loaded.contains("Everything") ? platform.items : nil,
+                      calendar: platform.loaded.contains("Calendar") ? platform.calendar : nil,
+                      people: platform.loaded.contains("Dashboard") ? platform.dashboard?.people : nil)
+    }
+
     func startForeground() {
         foregroundActive = true
         guard credentials.isConfigured else { return }
         sync?.start()
         updateActivities()
-        Task { await reminders.sync(api: api) }
+        Task {
+            await alerts.refreshAuthorization()
+            await alerts.flushOutbox(api: api)
+        }
+        Task { await reminders.sync(api: api, force: true, trigger: "opened") }
         if platformTask == nil {
             platformTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -200,6 +217,7 @@ final class AppModel: ObservableObject {
             sync?.retire()
             platformTask?.cancel(); platformTask = nil
             platform.reset()
+            await alerts.clearAll()
             WidgetBridge.clear()
             activityTask?.cancel(); activityTask = nil
             accountGeneration = UUID()
@@ -256,7 +274,7 @@ final class AppModel: ObservableObject {
             if platform.reconcile(requests) { await platform.refresh(api: api) }
             // Ticks, snoozes and new times move the phone's reminder too.
             if handler == "items.update" || handler == "captures.undo" || handler == "items.delete" {
-                Task { await reminders.sync(api: api, force: true) }
+                Task { await reminders.sync(api: api, force: true, trigger: "edit") }
             }
         }
     }
@@ -268,15 +286,30 @@ final class AppModel: ObservableObject {
         let first = finishedCaptures.isEmpty
         finishedCaptures.formUnion(fresh)
         guard !first, !fresh.isEmpty, reminders.enabled else { return }
-        Task { await reminders.sync(api: api, force: true) }
+        Task { await reminders.sync(api: api, force: true, trigger: "capture") }
     }
 
-    /// The BGAppRefreshTask: fresh widgets and a Reminders sync while the app isn't open.
-    func backgroundRefresh() async {
+    /// The BGAppRefreshTask, or a silent push from Atlas: fresh widgets, the phone's notifications re-planned and a
+    /// Reminders sync while the app isn't open.
+    func backgroundRefresh(trigger: String = "background") async {
         await prepare()
         guard credentials.isConfigured else { return }
-        await platform.refresh(api: api)
-        await reminders.sync(api: api, force: true)
+        await alerts.flushOutbox(api: api)
+        await platform.refresh(api: api)  // re-plans the notifications when it finishes
+        await reminders.sync(api: api, force: true, trigger: trigger)
+    }
+
+    /// A button on one of the app's notifications (Done, Snooze, Open, or a tap), possibly with the app closed.
+    func handleNotificationAction(_ action: String, itemID: String, title: String) async {
+        if action == LocalNotifications.Action.done || action.hasPrefix(LocalNotifications.Action.snoozePrefix) {
+            await prepare()
+            await alerts.perform(actionID: action, itemID: itemID, title: title, api: credentials.isConfigured ? api : nil)
+            guard credentials.isConfigured else { return }
+            await platform.refresh(api: api)
+            await reminders.sync(api: api, force: true, trigger: "notification")
+        } else {
+            AppRouter.shared.open(.item(itemID))
+        }
     }
 
     func route(_ route: AppRouter.Route) {

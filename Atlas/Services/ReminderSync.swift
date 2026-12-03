@@ -60,6 +60,8 @@ struct ReminderLine: Equatable {
 final class ReminderSync: ObservableObject {
     @Published private(set) var status = "Off"
     @Published private(set) var lastSync: Date?
+    /// The last try, successful or not, kept across launches: how you tell a sync that stopped from one that never ran.
+    @Published private(set) var lastAttemptAt: Date?
     @Published private(set) var authorized = false
     @Published private(set) var lists: [EKCalendar] = []
     @Published var enabled: Bool {
@@ -75,14 +77,23 @@ final class ReminderSync: ObservableObject {
     private var lastAttempt = Date.distantPast
     private var writing = false
     var api: (() -> AtlasAPI?)?
+    /// Whether Reminders should also alert (the app's own notifications are the alarms otherwise).
+    var alarms: () -> Bool = { false }
+    /// Whether the app sends the daily overdue nudge itself, so the server's summary is left out of the sync.
+    var ownsMorning: () -> Bool = { false }
     static let enabledKey = "remindersSyncEnabled"
     static let listKey = "remindersListID"
+    static let lastSyncKey = "remindersLastSync"
+    static let lastAttemptKey = "remindersLastAttempt"
+    static let statusKey = "remindersStatus"
 
     init() {
         enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
         listID = UserDefaults.standard.string(forKey: Self.listKey)
+        lastSync = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Date
+        lastAttemptAt = UserDefaults.standard.object(forKey: Self.lastAttemptKey) as? Date
         refreshAuthorization()
-        if enabled { status = "Waiting to sync" }
+        if enabled { status = UserDefaults.standard.string(forKey: Self.statusKey) ?? "Waiting to sync" }
         changeObserver = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.storeChanged() }
         }
@@ -132,29 +143,38 @@ final class ReminderSync: ObservableObject {
         }
     }
 
+    private func record(_ text: String) {
+        status = text
+        UserDefaults.standard.set(text, forKey: Self.statusKey)
+    }
+
     /// `force` skips the short rate limit (Sync now, or after a capture that may have made a reminder).
-    func sync(api: AtlasAPI, force: Bool = false) async {
+    /// `trigger` is why it's running (opened, changed, background, push...), which Atlas keeps in its sync log.
+    func sync(api: AtlasAPI, force: Bool = false, trigger: String = "opened") async {
         guard enabled, api.credentials.isConfigured, !running else { return }
         guard force || Date().timeIntervalSince(lastAttempt) > 20 else { return }
         refreshAuthorization()
-        guard authorized else { status = "Allow Reminders access in Settings"; return }
-        guard let list = selectedList else { status = "Choose a Reminders list"; return }
+        guard authorized else { record("Allow Reminders access in Settings"); return }
+        guard let list = selectedList else { record("Choose a Reminders list"); return }
         running = true; lastAttempt = Date()
+        lastAttemptAt = lastAttempt
+        UserDefaults.standard.set(lastAttempt, forKey: Self.lastAttemptKey)
         defer { running = false }
-        status = "Syncing…"
+        if trigger != "background" && trigger != "push" { status = "Syncing…" }
         do {
             let open = await fetch(store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: [list]))
             let since = Calendar.current.date(byAdding: .day, value: -14, to: Date())
             let done = await fetch(store.predicateForCompletedReminders(withCompletionDateStarting: since, ending: Date(), calendars: [list]))
             let lines = (open + done).map { Self.line(for: $0) }
-            let response = try await api.syncReminders(lines.map(\.line))
+            let response = try await api.syncReminders(lines.map(\.line), trigger: trigger, morning: !ownsMorning())
             if let error = response.error { throw APIError(message: error) }
             try apply(response, open: open, list: list)
             lastSync = Date()
-            status = response.changes.isEmpty ? "Up to date" : response.changes.joined(separator: "\n")
+            UserDefaults.standard.set(lastSync, forKey: Self.lastSyncKey)
+            record(response.changes.isEmpty ? "Up to date" : response.changes.joined(separator: "\n"))
             if let nudge = response.nudge { await notify(nudge) }
         } catch {
-            status = "Couldn’t sync: \(error.localizedDescription)"
+            record("Couldn’t sync: \(error.localizedDescription)")
         }
     }
 
@@ -174,7 +194,14 @@ final class ReminderSync: ObservableObject {
         writing = true
         defer { writing = false }
         var dirty = false
+        let wantsAlarms = alarms()
         for reminder in open {
+            // The app's notifications are the alarms: the Reminders copy is a mirror, so it mustn't alert as well.
+            if !wantsAlarms, reminder.hasAlarms, response.edits[Self.line(for: reminder).editKey] == nil {
+                reminder.alarms?.forEach { reminder.removeAlarm($0) }
+                try store.save(reminder, commit: false)
+                dirty = true
+            }
             guard let edit = response.edits[Self.line(for: reminder).editKey] else { continue }
             switch edit.op {
             case "done": reminder.isCompleted = true
@@ -203,7 +230,7 @@ final class ReminderSync: ObservableObject {
         let due = Date().addingTimeInterval(TimeInterval(max(0, minutes) * 60))
         reminder.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: due)
         reminder.alarms?.forEach { reminder.removeAlarm($0) }
-        reminder.addAlarm(EKAlarm(absoluteDate: due))
+        if alarms() { reminder.addAlarm(EKAlarm(absoluteDate: due)) }
     }
 
     private func notify(_ text: String) async {
@@ -213,4 +240,8 @@ final class ReminderSync: ObservableObject {
         content.threadIdentifier = "atlas-morning"
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "atlas-nudge-\(UUID().uuidString)", content: content, trigger: nil))
     }
+}
+
+private extension EKReminder {
+    var hasAlarms: Bool { !(alarms ?? []).isEmpty }
 }

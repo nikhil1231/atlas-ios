@@ -78,9 +78,12 @@ final class AtlasAPI: MobileTransport {
         }
     }
     /// The same exchange the Atlas Sync Shortcut makes (see Atlas's phone.py), driven by EventKit.
-    func syncReminders(_ lines: [String]) async throws -> ReminderSyncResponse {
+    /// `trigger` is why it's reporting (opened, background, push...), kept in Atlas's sync log; `morning: false` leaves
+    /// the daily overdue summary to the app's own notification.
+    func syncReminders(_ lines: [String], trigger: String = "opened", morning: Bool = true) async throws -> ReminderSyncResponse {
         let request = try AtlasRequest.make("api/reminders/sync", method: "POST",
-            body: ["reminders": lines.joined(separator: "\n"), "tz": TimeZone.current.identifier],
+            body: ["reminders": lines.joined(separator: "\n"), "tz": TimeZone.current.identifier,
+                   "trigger": trigger, "morning": morning],
             credentials: credentials, base: AppConfiguration.backendURL)
         let (data, response) = try await session.data(for: request)
         return try JSONDecoder().decode(ReminderSyncResponse.self, from: AtlasRequest.check(data, response))

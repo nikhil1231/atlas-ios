@@ -35,6 +35,7 @@ struct AtlasApp: App {
                 .task(id: scenePhase) {
                     guard scenePhase == .active else { return }
                     await model.prepare()
+                    await model.alerts.refreshAuthorization()
                     Task { await model.updatePushStatus() }
                     if let pending = UserDefaults.standard.dictionary(forKey: "pendingNotification") {
                         await model.openPush(pending)

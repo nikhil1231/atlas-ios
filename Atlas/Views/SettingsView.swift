@@ -20,11 +20,7 @@ struct SettingsView: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 RemindersSection(sync: model.reminders)
                 Section("Notifications") {
-                    Text(model.pushStatus).font(.subheadline)
-                    Button("Enable push notifications") { Task { await model.enableNotifications() } }
-                    Button("Open iOS Settings") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                    }
+                    NotificationsRow(alerts: model.alerts)
                 }
                 Section {
                     Label("“Hey Siri, tell Atlas…” files a thought without opening the app.", systemImage: "text.bubble")
@@ -76,9 +72,12 @@ struct RemindersSection: View {
                 }
                 Text(sync.status).font(.caption).foregroundStyle(Theme.secondary)
                 if let last = sync.lastSync { Text("Last synced \(last, style: .relative) ago").font(.caption).foregroundStyle(Theme.secondary) }
+                if let attempt = sync.lastAttemptAt, attempt != sync.lastSync {
+                    Text("Last tried \(attempt, style: .relative) ago").font(.caption).foregroundStyle(Theme.secondary)
+                }
             }
         } header: { Text("Reminders") } footer: {
-            Text("Replaces the Atlas Sync Shortcut: ticks, snoozes and deletes on the phone reach Atlas, and Atlas’s reminders, ticks and new times reach the phone. It runs when you open Atlas, whenever Reminders changes, right after a capture, and in the background. Use the same list the Shortcut used; once this works you can turn off the Shortcut’s automations.")
+            Text("Replaces the Atlas Sync Shortcut: ticks, snoozes and deletes on the phone reach Atlas, and Atlas’s reminders, ticks and new times reach the phone. It runs every time you open Atlas, whenever Reminders changes, right after a capture, and in the background (iOS decides how often; Atlas’s server also nudges the phone when push is set up). The list is a quiet mirror: Atlas’s own notifications do the alerting (see Notifications). Use the same list the Shortcut used; once this works you can turn off the Shortcut’s automations.")
         }
         .onChange(of: sync.enabled) { _, on in
             if on { Task { await sync.requestAccess(); await sync.sync(api: model.api, force: true) } }
