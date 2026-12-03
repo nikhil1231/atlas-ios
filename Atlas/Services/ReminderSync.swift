@@ -241,7 +241,3 @@ final class ReminderSync: ObservableObject {
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "atlas-nudge-\(UUID().uuidString)", content: content, trigger: nil))
     }
 }
-
-private extension EKReminder {
-    var hasAlarms: Bool { !(alarms ?? []).isEmpty }
-}
