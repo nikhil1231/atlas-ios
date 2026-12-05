@@ -33,11 +33,11 @@ for path in sorted(ROOT.rglob("*")):
     parts = path.relative_to(ROOT).parts
     if any(p.startswith(".") or p.endswith(".xcodeproj") for p in parts):  # Xcode's own and per-user files
         continue
-    if path.suffix not in {".swift", ".plist", ".entitlements", ".xcconfig", ".xcprivacy"}:
+    if path.suffix not in {".swift", ".plist", ".entitlements", ".xcconfig", ".xcprivacy", ".xcassets"}:
         continue
     rel = path.relative_to(ROOT).as_posix()
     types = {".swift": "sourcecode.swift", ".plist": "text.plist.xml", ".entitlements": "text.plist.entitlements",
-             ".xcconfig": "text.xcconfig", ".xcprivacy": "text.xml"}
+             ".xcconfig": "text.xcconfig", ".xcprivacy": "text.xml", ".xcassets": "folder.assetcatalog"}
     files[rel] = obj("file:" + rel, "PBXFileReference", lastKnownFileType=types[path.suffix], path=rel, sourceTree="<group>")
 
 products = {}
@@ -79,6 +79,7 @@ for name in products:
     resources = []
     if name == APP:
         resources.append(obj("privacy", "PBXBuildFile", fileRef=files["Atlas/PrivacyInfo.xcprivacy"]))
+        resources.append(obj("assets", "PBXBuildFile", fileRef=files["Atlas/Assets.xcassets"]))
     resources_phase = obj("resources:" + name, "PBXResourcesBuildPhase", buildActionMask="2147483647", files=resources, runOnlyForDeploymentPostprocessing="0")
     phases = [source_phase, frameworks, resources_phase]
     deps = []
@@ -93,7 +94,8 @@ for name in products:
         settings = {"PRODUCT_NAME": "$(TARGET_NAME)", "PRODUCT_BUNDLE_IDENTIFIER": BUNDLE_IDS[name],
                     "LD_RUNPATH_SEARCH_PATHS": "$(inherited) @executable_path/Frameworks", "SWIFT_EMIT_LOC_STRINGS": "YES"}
         if name == APP:
-            settings.update(INFOPLIST_FILE="Config/Atlas-Info.plist", CODE_SIGN_ENTITLEMENTS="Config/Atlas.entitlements")
+            settings.update(INFOPLIST_FILE="Config/Atlas-Info.plist", CODE_SIGN_ENTITLEMENTS="Config/Atlas.entitlements",
+                            ASSETCATALOG_COMPILER_APPICON_NAME="AppIcon")
         elif name in EXTENSIONS:
             settings.update(INFOPLIST_FILE=f"Config/{name}-Info.plist", CODE_SIGN_ENTITLEMENTS=f"Config/{name}.entitlements",
                             APPLICATION_EXTENSION_API_ONLY="YES", SKIP_INSTALL="YES",
