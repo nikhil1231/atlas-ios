@@ -15,6 +15,8 @@ final class PlatformStore: ObservableObject {
     private(set) var loaded: Set<String> = []
     /// Item, pending-question or capture ID → the tracked request changing it (or "Sending…").
     @Published private(set) var pending: [String: String] = [:]
+    /// Ticks shown before Atlas confirms them (item ID → done), so a tick crosses off at once. Undone if it fails.
+    @Published private(set) var ticked: [String: Bool] = [:]
     @Published private(set) var projects: [String: ProjectView] = [:]
     @Published private(set) var details: [String: PlatformItem] = [:]
     var onRefreshed: (() -> Void)?
@@ -28,7 +30,7 @@ final class PlatformStore: ObservableObject {
     func reset() {
         generation = UUID(); readSerial += 1
         items = []; day = nil; calendar = []; dashboard = nil; errors = [:]; updatedAt = nil
-        pending = [:]; operationIDs = [:]; loading = false; verifiedAt = [:]; projects = [:]; details = [:]; loaded = []
+        pending = [:]; ticked = [:]; operationIDs = [:]; loading = false; verifiedAt = [:]; projects = [:]; details = [:]; loaded = []
     }
 
     /// Coalesces: a refresh asked for while one is running runs once more afterwards.
@@ -65,7 +67,7 @@ final class PlatformStore: ObservableObject {
                     errors[key] = snapshot.refreshing ? "Loading \(key.lowercased()) from Atlas…" : "\(key) is unavailable. Pull to refresh."
                     continue
                 }
-                if key == "Everything" { items = try data.decode([PlatformItem].self) }
+                if key == "Everything" { items = try data.decode([PlatformItem].self); settleTicks() }
                 if key == "Today" { day = try data.decode(PlatformDay.self) }
                 if key == "Calendar" { calendar = try data.decode([CalendarEntry].self) }
                 if key == "Dashboard" { dashboard = try data.decode(Dashboard.self) }
@@ -123,6 +125,9 @@ final class PlatformStore: ObservableObject {
         let id = operationIDs[signature] ?? UUID()
         operationIDs[signature] = id
         pending[key] = "Sending…"
+        if handler == "items.update", let status = input["status"] as? String, status == "done" || status == "active" {
+            ticked[key] = status == "done"
+        }
         do {
             let request = try await api.operation(handler: handler, input: input, id: id)
             guard token == generation else { return nil }
@@ -132,6 +137,7 @@ final class PlatformStore: ObservableObject {
         } catch {
             guard token == generation else { return nil }
             pending[key] = nil
+            ticked[key] = nil
             errors["Action"] = "Couldn’t confirm the change. Retry the same action safely. \(error.localizedDescription)"
             return nil
         }
@@ -145,6 +151,7 @@ final class PlatformStore: ObservableObject {
                 operationIDs = operationIDs.filter { $0.value.uuidString.caseInsensitiveCompare(requestID) != .orderedSame }
                 if request.status != "completed" || request.phase == "partial" {
                     errors["Action"] = request.summary.isEmpty ? request.statusLabel : request.summary
+                    ticked[key] = nil
                 }
                 changed = true
             }
@@ -153,4 +160,21 @@ final class PlatformStore: ObservableObject {
     }
 
     func clearActionError() { errors["Action"] = nil }
+
+    /// Whether to show an item as done: the tick just made, else what Atlas says.
+    func isDone(_ item: PlatformItem) -> Bool { ticked[item.id] ?? item.isDone }
+
+    /// A tick is dropped once Atlas has confirmed it and a read shows the same thing (or no longer has the item).
+    private func settleTicks() {
+        for (id, done) in ticked where pending[id] == nil {
+            let read = items.first { $0.id == id } ?? day?.tasks.first { $0.id == id }
+            if let read, read.isDone != done { continue }
+            ticked[id] = nil
+        }
+    }
+
+    /// A note that clears itself on the next good read (stale or still loading), rather than a failure to show.
+    static func isPassing(_ message: String) -> Bool {
+        message.hasSuffix("may be out of date. Pull to refresh.") || message.hasPrefix("Loading ")
+    }
 }

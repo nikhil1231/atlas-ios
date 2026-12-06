@@ -76,6 +76,24 @@ final class PlatformTests: XCTestCase {
         XCTAssertNil(store.dashboard)
         XCTAssertTrue(store.calendar.isEmpty)
     }
+    func testATickShowsAtOnceAndIsUndoneIfItFails() async throws {
+        let api = api(); let store = PlatformStore()
+        let item = try mobileDecoder().decode(PlatformItem.self, from: Data(task.utf8))
+        XCTAssertFalse(store.isDone(item))
+        let answer = DispatchSemaphore(value: 0)
+        PlatformProtocol.handler = { _, _ in
+            answer.wait()  // Atlas hasn't answered yet
+            throw URLError(.networkConnectionLost)
+        }
+        let tick = Task { await store.update(item, fields: ["status": "done"], api: api) }
+        while store.pending[item.id] == nil { await Task.yield() }
+        XCTAssertTrue(store.isDone(item))  // crossed off before Atlas has answered
+        answer.signal()
+        _ = await tick.value
+        XCTAssertFalse(store.isDone(item))  // and back, since it failed
+        XCTAssertNil(store.ticked[item.id])
+    }
+
     func testUncertainMutationReusesIDAndWaitsForCompletion() async throws {
         let api = api(); let store = PlatformStore()
         let item = try mobileDecoder().decode(PlatformItem.self, from: Data(task.utf8))

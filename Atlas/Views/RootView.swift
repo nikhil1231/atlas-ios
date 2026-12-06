@@ -70,20 +70,6 @@ struct RootView: View {
 struct ConnectionBanner: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
-        if model.showingSavedState || (model.lastSynced != nil && model.connection != .live) {
-            HStack {
-                Image(systemName: "clock")
-                if let date = model.lastSynced {
-                    if model.showingSavedState { Text("Saved update from \(date, style: .relative) ago") }
-                    else { Text("Updated \(date, style: .relative) ago") }
-                }
-                if model.connection == .connecting { Text("· Updating…") }
-            }.font(.caption).foregroundStyle(Theme.secondary)
-        }
-        if model.sourceHealth?.connected == false {
-            Text("Some information may be out of date while Atlas reconnects.")
-                .font(.caption).foregroundStyle(.orange)
-        }
         if let error = model.error {
             VStack(alignment: .leading, spacing: 6) {
                 Label("Couldn’t sync", systemImage: "wifi.exclamationmark").font(.subheadline.bold())

@@ -3,7 +3,6 @@ import SwiftUI
 struct TodayView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var store: PlatformStore
-    @State private var search = ""
     @State private var newTask = ""
     @State private var showTomorrow = false
     @FocusState private var adding: Bool
@@ -11,10 +10,7 @@ struct TodayView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(dayTitle).font(.system(.largeTitle, design: .serif).weight(.medium))
-                    Text(subtitle).font(.subheadline).foregroundStyle(Theme.secondary)
-                }
+                Text(dayTitle).font(.system(.largeTitle, design: .serif).weight(.medium))
                 if !model.credentials.isConfigured && !model.loadingCredentials {
                     ConnectPrompt()
                 } else {
@@ -24,25 +20,22 @@ struct TodayView: View {
             }.padding(24).frame(maxWidth: 700).frame(maxWidth: .infinity)
         }
         .background(Color.atlasBackground)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Atlas").navigationBarTitleDisplayMode(.inline)
-        .toolbar { SettingsButton() }
+        .toolbar {
+            SettingsButton()
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { adding = false }.font(.body.bold())
+            }
+        }
         .refreshable { await model.refresh() }
-        .searchable(text: $search, prompt: "Search your day")
     }
 
+    /// The phone's own date, so it's there at once: "Today · Sun 6 Dec".
     private var dayTitle: String {
-        guard let day = store.day, let date = parseDay(day.date) else { return "Today" }
-        return "Today · " + date.formatted(.dateTime.day().month(.abbreviated))
+        "Today · " + Date().formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
     }
-    private var subtitle: String {
-        guard let day = store.day else { return "A little room for what matters." }
-        let open = day.tasks.filter { !$0.isDone }.count
-        let done = day.tasks.filter(\.isDone).count
-        if open == 0 && done > 0 { return "All \(done) done. Nicely handled." }
-        if open == 0 { return "Nothing planned yet. A little room for what matters." }
-        return "\(open) to go" + (done > 0 ? ", \(done) done" : "") + (day.overdue.isEmpty ? "." : " · \(day.overdue.count) overdue.")
-    }
-    private func matches(_ title: String) -> Bool { search.isEmpty || title.localizedCaseInsensitiveContains(search) }
 
     @ViewBuilder private var content: some View {
         if let ends = store.day?.dayEnds.flatMap(parseISODate), ends > Date() {
@@ -53,7 +46,7 @@ struct TodayView: View {
             ForEach(waiting) { WaitingCard(waiting: $0, store: store) }
         }
         addField
-        if let focus = store.dashboard?.focus.filter({ $0.isActive && matches($0.title) }), !focus.isEmpty {
+        if let focus = store.dashboard?.focus.filter(\.isActive), !focus.isEmpty {
             section("Focus", items: focus)
         }
         if let day = store.day {
@@ -71,9 +64,13 @@ struct TodayView: View {
         HStack(spacing: 10) {
             Image(systemName: "plus").foregroundStyle(Theme.accent)
             TextField("Add to today", text: $newTask).focused($adding).submitLabel(.done)
-                .onSubmit(add)
+                .onSubmit { if newTask.isEmpty { adding = false } else { add() } }
             if store.pending["new-today"] != nil { ProgressView() }
             else if !newTask.isEmpty { Button("Add", action: add).font(.subheadline.bold()) }
+            else if adding {
+                Button { adding = false } label: { Image(systemName: "keyboard.chevron.compact.down") }
+                    .foregroundStyle(Theme.secondary).accessibilityLabel("Hide keyboard")
+            }
         }
         .padding(.vertical, 12).padding(.horizontal, 14)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
@@ -90,7 +87,7 @@ struct TodayView: View {
     }
 
     private func section(_ title: String, items: [PlatformItem], empty: String = "") -> some View {
-        let visible = items.filter { matches($0.title) }
+        let visible = items
         return VStack(alignment: .leading, spacing: 0) {
             SectionHeading(title: title, count: visible.count)
             ForEach(visible) { ItemRow(item: $0, store: store) }
@@ -100,10 +97,10 @@ struct TodayView: View {
 
     private func agenda(_ day: PlatformDay) -> some View {
         let feeds = (store.dashboard?.upcoming ?? []).filter {
-            $0.source != nil && String($0.at.prefix(10)) == day.date && matches($0.title)
+            $0.source != nil && String($0.at.prefix(10)) == day.date
         }
-        let calendar = calendarToday(day).filter { matches($0.summary ?? "") }
-        let timed = day.timed.filter { matches($0.title) }
+        let calendar = calendarToday(day)
+        let timed = day.timed
         return VStack(alignment: .leading, spacing: 0) {
             SectionHeading(title: "Your day", count: timed.count + calendar.count + feeds.count)
             ForEach(timed) { entry in
@@ -134,7 +131,7 @@ struct TodayView: View {
         VStack(alignment: .leading, spacing: 0) {
             SectionHeading(title: "From yesterday", count: items.count)
             Text("Carry them over, or let them go.").font(.caption).foregroundStyle(Theme.secondary).padding(.bottom, 4)
-            ForEach(items.filter { matches($0.title) }) { item in
+            ForEach(items) { item in
                 HStack {
                     ItemRow(item: item, store: store)
                     Button("Today") { plan(item, store.day?.date) }.font(.caption.bold()).buttonStyle(.bordered)

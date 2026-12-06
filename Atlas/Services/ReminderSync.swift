@@ -106,6 +106,11 @@ final class ReminderSync: ObservableObject {
         }
     }
 
+    /// The status when it needs you (no access, no list, a failed sync); nil while it's working.
+    var problem: String? {
+        ["Allow", "Choose", "Couldn’t"].contains { status.hasPrefix($0) } ? status : nil
+    }
+
     var selectedList: EKCalendar? {
         guard let listID else { return nil }
         return store.calendar(withIdentifier: listID)

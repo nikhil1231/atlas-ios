@@ -77,22 +77,27 @@ struct ItemRow: View {
     @ObservedObject var store: PlatformStore
 
     private var pending: Bool { store.pending[item.id] != nil }
+    private var done: Bool { store.isDone(item) }
+    /// A tick in flight shows as already made, with no spinner or dimming.
+    private var ticking: Bool { store.ticked[item.id] != nil }
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             if showTick && item.type == "todo" {
                 Button {
-                    Task { await model.perform("items.update", input: ["item_id": item.id, "status": item.isDone ? "active" : "done"], key: item.id) }
+                    let status = done ? "active" : "done"
+                    Task { await model.perform("items.update", input: ["item_id": item.id, "status": status], key: item.id) }
                 } label: {
-                    if pending { ProgressView().frame(width: 24, height: 24) }
-                    else { Image(systemName: item.isDone ? "checkmark.circle.fill" : "circle").font(.title3).frame(width: 24, height: 24) }
-                }.buttonStyle(.plain).foregroundStyle(item.must == true && !item.isDone ? Theme.warning : Theme.accent).disabled(pending)
-                    .accessibilityLabel(item.isDone ? "Reopen \(item.title)" : "Complete \(item.title)")
+                    if pending && !ticking { ProgressView().frame(width: 24, height: 24) }
+                    else { Image(systemName: done ? "checkmark.circle.fill" : "circle").font(.title3).frame(width: 24, height: 24) }
+                }.buttonStyle(.plain).foregroundStyle(item.must == true && !done ? Theme.warning : Theme.accent).disabled(pending)
+                    .sensoryFeedback(.success, trigger: done) { old, new in !old && new }
+                    .accessibilityLabel(done ? "Reopen \(item.title)" : "Complete \(item.title)")
             } else if showTick {
                 Image(systemName: icon).font(.body).foregroundStyle(Theme.secondary).frame(width: 24, height: 24)
             }
             Button { model.openItemID = item.id } label: {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(item.title).font(.body).strikethrough(item.isDone).foregroundStyle(item.isDone ? Theme.secondary : Theme.ink)
+                    Text(item.title).font(.body).strikethrough(done).foregroundStyle(done ? Theme.secondary : Theme.ink)
                         .multilineTextAlignment(.leading)
                     HStack(spacing: 8) { details }.font(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -100,7 +105,8 @@ struct ItemRow: View {
             if item.pinned == true { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Theme.accent).padding(.top, 4) }
         }
         .padding(.vertical, 13).hairline()
-        .opacity(pending ? 0.6 : 1)
+        .opacity(pending && !ticking ? 0.6 : 1)
+        .animation(.easeOut(duration: 0.15), value: done)
         .contextMenu { ItemActions(item: item) }
     }
     private var icon: String {
@@ -117,8 +123,8 @@ struct ItemRow: View {
     @ViewBuilder private var details: some View {
         if let subtitle { Text(subtitle) }
         else {
-            if item.must == true && !item.isDone { Text("Must-do").foregroundStyle(Theme.warning) }
-            if item.overdue == true && !item.isDone { Text("Overdue").foregroundStyle(Theme.warning) }
+            if item.must == true && !done { Text("Must-do").foregroundStyle(Theme.warning) }
+            if item.overdue == true && !done { Text("Overdue").foregroundStyle(Theme.warning) }
             if item.isSnoozed { Label("Snoozed", systemImage: "moon.zzz") }
             if item.type == "todo" || item.type == "goal" { Text(item.category) } else { Text(item.typeLabel) }
             if let remind = item.remindAt.flatMap(parseISODate) { Label { Text(remind, format: .dateTime.weekday().hour().minute()) } icon: { Image(systemName: "bell") } }
@@ -213,11 +219,10 @@ struct StatusBlock: View {
         VStack(alignment: .leading, spacing: 8) {
             ConnectionBanner()
             if store.loading && store.updatedAt == nil { ProgressView("Gathering your Atlas…").font(.caption) }
-            if let updated = store.updatedAt {
-                Text("Checked \(updated, style: .relative) ago").font(.caption).foregroundStyle(Theme.secondary)
-            }
+            // Only real failures: "may be out of date" and "loading" notes came and went with every refresh and moved
+            // the whole page.
             ForEach(store.errors.keys.sorted(), id: \.self) { key in
-                if let message = store.errors[key] {
+                if let message = store.errors[key], !PlatformStore.isPassing(message) {
                     HStack(alignment: .top) {
                         Text(message).font(.caption).foregroundStyle(Theme.warning)
                         if key == "Action" { Button { store.clearActionError() } label: { Image(systemName: "xmark") }.font(.caption2) }

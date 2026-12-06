@@ -3,25 +3,12 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var draft = Credentials()
-    @State private var saving = false
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    LabeledContent("Backend", value: AppConfiguration.backendURL.host ?? "")
-                    SecureField("Atlas bearer token", text: $draft.token)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                } header: { Text("Hosted Atlas") } footer: { Text("Use the existing ATLAS_TOKEN (formerly NOODLE_TOKEN). Credentials are stored in this device’s Keychain, shared only with Atlas’s widgets and share sheet.") }
-                Section {
-                    SecureField("Cloudflare client ID", text: $draft.accessID)
-                    SecureField("Cloudflare client secret", text: $draft.accessSecret)
-                } header: { Text("Cloudflare Access") } footer: { Text("Enter both values if your hosted backend uses a Cloudflare service token.") }
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !model.credentials.isConfigured { connectionSection }
                 RemindersSection(sync: model.reminders)
-                Section("Notifications") {
-                    NotificationsRow(alerts: model.alerts)
-                }
+                Section { NotificationsRow(alerts: model.alerts) }
                 Section {
                     Label("“Hey Siri, tell Atlas…” files a thought without opening the app.", systemImage: "text.bubble")
                     Label("“What’s on today in Atlas” reads out your day.", systemImage: "sun.max")
@@ -30,24 +17,53 @@ struct SettingsView: View {
                     Label("Share any page or text to Atlas from the share sheet.", systemImage: "square.and.arrow.up")
                 } header: { Text("Around the phone") }
                     .font(.subheadline)
-                Section {
-                    Text("Voice conversations use OpenAI’s AI voice through your Atlas server. Audio is sent while a conversation is active; leaving the app ends it. Submitted work continues on the server.")
-                    Text("Live Activities show open questions and pending work. Tap a question to open Atlas and answer by voice.")
-                } header: { Text("Voice & activity") }
+                if model.credentials.isConfigured { connectionSection }
                 if let error = model.error { Section { Text(error).foregroundStyle(.orange) } }
             }
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(saving ? "Saving…" : "Save") {
-                        saving = true
-                        Task { await model.save(draft); saving = false }
-                    }.disabled(saving || draft.accessID.isEmpty != draft.accessSecret.isEmpty)
-                }
-            }
-            .onAppear { draft = model.credentials }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+
+    private var connectionSection: some View {
+        Section {
+            NavigationLink {
+                ConnectionSettingsView()
+            } label: {
+                LabeledContent("Atlas account", value: model.credentials.isConfigured ? (AppConfiguration.backendURL.host ?? "Connected") : "Not connected")
+            }
+        }
+    }
+}
+
+/// The server and its tokens: set once, so kept off the main Settings page.
+struct ConnectionSettingsView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var draft = Credentials()
+    @State private var saving = false
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Backend", value: AppConfiguration.backendURL.host ?? "")
+                SecureField("Atlas bearer token", text: $draft.token)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            } header: { Text("Hosted Atlas") } footer: { Text("Stored in this phone’s Keychain, shared only with Atlas’s widgets and share sheet.") }
+            Section {
+                SecureField("Cloudflare client ID", text: $draft.accessID)
+                SecureField("Cloudflare client secret", text: $draft.accessSecret)
+            } header: { Text("Cloudflare Access") } footer: { Text("Both, if the server is behind a Cloudflare service token.") }
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+        }
+        .navigationTitle("Atlas account").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(saving ? "Saving…" : "Save") {
+                    saving = true
+                    Task { await model.save(draft); saving = false }
+                }.disabled(saving || draft == model.credentials || draft.accessID.isEmpty != draft.accessSecret.isEmpty)
+            }
+        }
+        .onAppear { draft = model.credentials }
     }
 }
 
@@ -68,17 +84,19 @@ struct RemindersSection: View {
                     if !sync.lists.contains(where: { $0.title == "Atlas" }) {
                         Button("Create an “Atlas” list") { sync.createList() }
                     }
-                    Button("Sync now") { Task { await sync.sync(api: model.api, force: true) } }
+                    HStack {
+                        Button("Sync now") { Task { await sync.sync(api: model.api, force: true) } }
+                        Spacer()
+                        if let last = sync.lastSync {
+                            Text("\(last, style: .relative) ago").font(.subheadline).foregroundStyle(Theme.secondary)
+                        }
+                    }
                 }
-                Text(sync.status).font(.caption).foregroundStyle(Theme.secondary)
-                if let last = sync.lastSync { Text("Last synced \(last, style: .relative) ago").font(.caption).foregroundStyle(Theme.secondary) }
-                if let attempt = sync.lastAttemptAt, attempt != sync.lastSync {
-                    Text("Last tried \(attempt, style: .relative) ago").font(.caption).foregroundStyle(Theme.secondary)
+                if let problem = sync.problem {
+                    Text(problem).font(.footnote).foregroundStyle(.orange)
                 }
             }
-        } header: { Text("Reminders") } footer: {
-            Text("Replaces the Atlas Sync Shortcut: ticks, snoozes and deletes on the phone reach Atlas, and Atlas’s reminders, ticks and new times reach the phone. It runs every time you open Atlas, whenever Reminders changes, right after a capture, and in the background (iOS decides how often; Atlas’s server also nudges the phone when push is set up). The list is a quiet mirror: Atlas’s own notifications do the alerting (see Notifications). Use the same list the Shortcut used; once this works you can turn off the Shortcut’s automations.")
-        }
+        } header: { Text("Reminders") }
         .onChange(of: sync.enabled) { _, on in
             if on { Task { await sync.requestAccess(); await sync.sync(api: model.api, force: true) } }
         }
