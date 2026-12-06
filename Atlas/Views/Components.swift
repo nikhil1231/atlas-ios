@@ -84,12 +84,19 @@ struct ItemRow: View {
         HStack(alignment: .top, spacing: 12) {
             if showTick && item.type == "todo" {
                 Button {
-                    let status = done ? "active" : "done"
-                    Task { await model.perform("items.update", input: ["item_id": item.id, "status": status], key: item.id) }
+                    // The screen changes now; Atlas hears about it in the background (latest tap wins).
+                    let next = !done, id = item.id
+                    withAnimation(.easeOut(duration: 0.18)) { store.showTick(id, done: next) }
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(450))
+                        withAnimation(.snappy(duration: 0.4)) { store.place(id) }
+                    }
+                    Task { await model.perform("items.update", input: ["item_id": id, "status": next ? "done" : "active"], key: id) }
                 } label: {
                     if pending && !ticking { ProgressView().frame(width: 24, height: 24) }
                     else { Image(systemName: done ? "checkmark.circle.fill" : "circle").font(.title3).frame(width: 24, height: 24) }
-                }.buttonStyle(.plain).foregroundStyle(item.must == true && !done ? Theme.warning : Theme.accent).disabled(pending)
+                }.buttonStyle(.plain).foregroundStyle(item.must == true && !done ? Theme.warning : Theme.accent)
+                    .disabled(pending && !ticking)
                     .sensoryFeedback(.success, trigger: done) { old, new in !old && new }
                     .accessibilityLabel(done ? "Reopen \(item.title)" : "Complete \(item.title)")
             } else if showTick {
@@ -106,7 +113,6 @@ struct ItemRow: View {
         }
         .padding(.vertical, 13).hairline()
         .opacity(pending && !ticking ? 0.6 : 1)
-        .animation(.easeOut(duration: 0.15), value: done)
         .contextMenu { ItemActions(item: item) }
     }
     private var icon: String {
@@ -213,12 +219,29 @@ struct WaitingCard: View {
     }
 }
 
+/// The floating add bar: Liquid Glass on iOS 26, a frosted capsule before it.
+struct GlassBar: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            content.background(.ultraThinMaterial, in: Capsule()).overlay(Capsule().stroke(Theme.line))
+        }
+    }
+}
+extension View { func glassBar() -> some View { modifier(GlassBar()) } }
+
 struct StatusBlock: View {
     @ObservedObject var store: PlatformStore
+    /// Whether it has anything to show: an empty one still took up room under the date.
+    @MainActor static func hasContent(store: PlatformStore, model: AppModel) -> Bool {
+        model.error != nil || (store.loading && store.updatedAt == nil && store.day == nil)
+            || store.errors.values.contains { !PlatformStore.isPassing($0) }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ConnectionBanner()
-            if store.loading && store.updatedAt == nil { ProgressView("Gathering your Atlas…").font(.caption) }
+            if store.loading && store.updatedAt == nil && store.day == nil { ProgressView("Gathering your Atlas…").font(.caption) }
             // Only real failures: "may be out of date" and "loading" notes came and went with every refresh and moved
             // the whole page.
             ForEach(store.errors.keys.sorted(), id: \.self) { key in

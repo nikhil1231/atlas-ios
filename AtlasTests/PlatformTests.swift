@@ -94,6 +94,50 @@ final class PlatformTests: XCTestCase {
         XCTAssertNil(store.ticked[item.id])
     }
 
+    func testQuickTicksAreNeverDroppedAndOnlyTheLatestIsSent() async throws {
+        let api = api(); let store = PlatformStore()
+        let item = try mobileDecoder().decode(PlatformItem.self, from: Data(task.utf8))
+        let answer = DispatchSemaphore(value: 0)
+        let lock = NSLock(); var sent: [String] = []
+        PlatformProtocol.handler = { _, body in
+            answer.wait()
+            let status = (body["input"] as? [String: Any])?["status"] as? String ?? ""
+            lock.lock(); sent.append(status); lock.unlock()
+            let id = body["request_id"] as? String ?? UUID().uuidString
+            return Data("{\"id\":\"\(id)\",\"kind\":\"operation\",\"status\":\"queued\",\"title\":\"Tick\",\"text\":\"\",\"summary\":\"\",\"created_at\":\"now\",\"updated_at\":\"now\"}".utf8)
+        }
+        // Done, undone, done again while the first is on its way: one send, ending done.
+        let first = Task { await store.update(item, fields: ["status": "done"], api: api) }
+        while store.pending[item.id] == nil { await Task.yield() }
+        for status in ["active", "done"] {
+            let more = await store.update(item, fields: ["status": status], api: api)
+            XCTAssertNil(more)  // queued behind the first, not dropped
+            XCTAssertEqual(store.isDone(item), status == "done")
+        }
+        answer.signal()
+        _ = await first.value
+        XCTAssertEqual(sent, ["done"])
+        XCTAssertTrue(store.isDone(item))
+        // Undone while that's on its way: the undo is sent next.
+        let second = Task { await store.update(item, fields: ["status": "active"], api: api) }
+        while !store.ticked.keys.contains(item.id) || store.isDone(item) { await Task.yield() }
+        answer.signal()
+        _ = await second.value
+        XCTAssertEqual(sent, ["done", "active"])
+        XCTAssertFalse(store.isDone(item))
+    }
+
+    func testLastReadsAreRestoredAtOnceButDontCountAsLoaded() throws {
+        let scope = "test-\(UUID().uuidString)"
+        let day = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"date":"2026-10-17","today":"2026-10-17","tasks":[],"overdue":[],"timed":[],"leftovers":[]}"#.utf8))
+        PlatformCache.save(["Today": day], scope: scope)
+        let store = PlatformStore(); store.cacheScope = scope
+        store.restore()
+        XCTAssertEqual(store.day?.date, "2026-10-17")
+        XCTAssertTrue(store.loaded.isEmpty)
+        try? FileManager.default.removeItem(at: PlatformCache.directory.appendingPathComponent("platform-\(scope).json"))
+    }
+
     func testUncertainMutationReusesIDAndWaitsForCompletion() async throws {
         let api = api(); let store = PlatformStore()
         let item = try mobileDecoder().decode(PlatformItem.self, from: Data(task.utf8))
@@ -105,14 +149,14 @@ final class PlatformTests: XCTestCase {
             submitted = body["request_id"] as? String
             throw URLError(.networkConnectionLost)
         }
-        let first = await store.update(item, fields: ["status": "done"], api: api)
+        let first = await store.update(item, fields: ["pinned": true], api: api)
         XCTAssertNil(first)
         XCTAssertNil(store.pending[item.id])
         PlatformProtocol.handler = { _, body in
             XCTAssertEqual(body["request_id"] as? String, submitted)
             return Data("{\"id\":\"\(submitted!)\",\"kind\":\"operation\",\"status\":\"queued\",\"title\":\"Complete task\",\"text\":\"\",\"summary\":\"\",\"created_at\":\"now\",\"updated_at\":\"now\"}".utf8)
         }
-        let accepted = await store.update(item, fields: ["status": "done"], api: api)
+        let accepted = await store.update(item, fields: ["pinned": true], api: api)
         XCTAssertNotNil(accepted)
         XCTAssertNotNil(store.pending[item.id])
         XCTAssertFalse(store.reconcile([accepted!]))

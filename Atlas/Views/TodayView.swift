@@ -14,13 +14,17 @@ struct TodayView: View {
                 if !model.credentials.isConfigured && !model.loadingCredentials {
                     ConnectPrompt()
                 } else {
-                    StatusBlock(store: store)
+                    if StatusBlock.hasContent(store: store, model: model) { StatusBlock(store: store) }
                     content
                 }
             }.padding(24).frame(maxWidth: 700).frame(maxWidth: .infinity)
         }
         .background(Color.atlasBackground)
         .scrollDismissesKeyboard(.interactively)
+        // Sits just above the tab bar; the page scrolls up past it, so the last row is never hidden behind it.
+        .safeAreaInset(edge: .bottom) {
+            if model.credentials.isConfigured { addField.padding(.horizontal, 16).padding(.bottom, 8) }
+        }
         .navigationTitle("Atlas").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             SettingsButton()
@@ -45,7 +49,6 @@ struct TodayView: View {
         if let waiting = store.dashboard?.waiting, !waiting.isEmpty {
             ForEach(waiting) { WaitingCard(waiting: $0, store: store) }
         }
-        addField
         if let focus = store.dashboard?.focus.filter(\.isActive), !focus.isEmpty {
             section("Focus", items: focus)
         }
@@ -72,9 +75,8 @@ struct TodayView: View {
                     .foregroundStyle(Theme.secondary).accessibilityLabel("Hide keyboard")
             }
         }
-        .padding(.vertical, 12).padding(.horizontal, 14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line))
+        .padding(.vertical, 14).padding(.horizontal, 18)
+        .glassBar()
     }
     private func add() {
         let title = newTask.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,12 +89,13 @@ struct TodayView: View {
     }
 
     private func section(_ title: String, items: [PlatformItem], empty: String = "") -> some View {
-        let visible = items
+        let visible = store.ordered(items)
         return VStack(alignment: .leading, spacing: 0) {
             SectionHeading(title: title, count: visible.count)
             ForEach(visible) { ItemRow(item: $0, store: store) }
             if visible.isEmpty && !empty.isEmpty { EmptyLine(text: empty) }
         }
+        .animation(.snappy(duration: 0.35), value: visible.map(\.id))
     }
 
     private func agenda(_ day: PlatformDay) -> some View {

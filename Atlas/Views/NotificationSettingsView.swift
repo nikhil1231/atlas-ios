@@ -11,14 +11,13 @@ struct NotificationSettingsView: View {
             permissionSection
             if alerts.prefs.enabled {
                 kindsSection
-                attentionSection
                 timeSection
-                nagSection
+                attentionSection
                 quietSection
                 snoozeSection
                 remindersSection
                 Section {
-                    Button(testSent ? "Sent: it arrives in 5 seconds" : "Send a test notification") {
+                    Button(testSent ? "Sent: arriving in 5 seconds" : "Send a test notification") {
                         testSent = true
                         Task { await alerts.sendTest(); try? await Task.sleep(for: .seconds(6)); testSent = false }
                     }.disabled(testSent)
@@ -26,7 +25,7 @@ struct NotificationSettingsView: View {
                     if alerts.outboxCount > 0 {
                         LabeledContent("Waiting to reach Atlas", value: "\(alerts.outboxCount)")
                     }
-                } footer: { Text("iOS keeps at most 64 pending notifications; Atlas schedules the soonest and tops up whenever it reads your list, including in the background.") }
+                }
             }
             serverSection
         }
@@ -37,19 +36,13 @@ struct NotificationSettingsView: View {
     private var permissionSection: some View {
         Section {
             Toggle("Notifications from Atlas", isOn: $alerts.prefs.enabled)
-            LabeledContent("iOS permission", value: alerts.authorizationText)
             if alerts.authorization == .notDetermined {
                 Button("Allow notifications") { Task { await alerts.requestAuthorization() } }
+            } else if alerts.authorization == .denied || alerts.authorization == .provisional {
+                Button("Turn on in iOS Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }.foregroundStyle(.orange)
             }
-            if alerts.authorization == .denied || alerts.authorization == .provisional {
-                Text("Turn on Allow Notifications for Atlas in iOS Settings for alerts to appear.")
-                    .font(.footnote).foregroundStyle(.orange)
-            }
-            Button("Open iOS Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-            }
-        } header: { Text("Permission") } footer: {
-            Text("To-dos with a reminder time or a deadline, calendar events and people to catch up with are scheduled on this phone, so they alert even with Atlas closed or offline.")
         }
     }
 
@@ -66,21 +59,35 @@ struct NotificationSettingsView: View {
         }
     }
 
+    /// One time of day for a to-do with only a date, and for the daily nudge about what's still not done.
     private var timeSection: some View {
         Section {
-            DatePicker("Default reminder time", selection: minutes(\.defaultReminderMinutes), displayedComponents: .hourAndMinute)
-        } footer: { Text("A to-do with a deadline but no time alerts at this time that day. Snoozing to “Tomorrow” uses it too.") }
+            DatePicker("Reminder time", selection: reminderTime, displayedComponents: .hourAndMinute)
+            Toggle("Nudge daily until done", isOn: $alerts.prefs.nagEnabled)
+        } footer: { Text("When a to-do with just a date alerts, and when anything overdue nudges again.") }
+    }
+    private var reminderTime: Binding<Date> {
+        Binding(
+            get: { NotificationPlanner.at(alerts.prefs.defaultReminderMinutes, on: Date(), .current) },
+            set: { date in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+                let minutes = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+                alerts.prefs.defaultReminderMinutes = minutes
+                alerts.prefs.nagMinutes = minutes
+            })
     }
 
-    private var nagSection: some View {
+    private var attentionSection: some View {
         Section {
-            Toggle("Remind me daily", isOn: $alerts.prefs.nagEnabled)
-            if alerts.prefs.nagEnabled {
-                DatePicker("Time", selection: minutes(\.nagMinutes), displayedComponents: .hourAndMinute)
+            Toggle("Time Sensitive", isOn: $alerts.prefs.urgent)
+            if alerts.prefs.urgent, alerts.timeSensitiveSetting == .disabled {
+                Text("Off for Atlas in iOS Settings → Notifications.").font(.footnote).foregroundStyle(.orange)
             }
-        } header: { Text("Daily nudge") } footer: {
-            Text("A to-do that’s due or overdue and not done alerts again every day at this time until you tick it off or snooze it. People catch-ups arrive then too.")
-        }
+            Toggle("Today on the Lock Screen", isOn: $alerts.prefs.liveActivity)
+            if alerts.prefs.liveActivity, let error = alerts.board.error {
+                Text(error).font(.footnote).foregroundStyle(.orange)
+            }
+        } header: { Text("Getting your attention") }
     }
 
     private var quietSection: some View {
@@ -90,8 +97,6 @@ struct NotificationSettingsView: View {
                 DatePicker("From", selection: minutes(\.quietStartMinutes), displayedComponents: .hourAndMinute)
                 DatePicker("Until", selection: minutes(\.quietEndMinutes), displayedComponents: .hourAndMinute)
             }
-        } footer: {
-            Text("To-do, daily and catch-up alerts due in quiet hours wait until they end. Event alerts still arrive, silently.")
         }
     }
 
@@ -106,42 +111,25 @@ struct NotificationSettingsView: View {
                         alerts.prefs.snoozePresets = SnoozePreset.allCases.filter { list.contains($0) }
                     }))
             }
-        } header: { Text("Snooze buttons") } footer: {
-            Text("The first three you pick show as buttons next to Done when you press and hold a to-do’s notification.")
-        }
-    }
-
-    private var attentionSection: some View {
-        Section {
-            Toggle("Time Sensitive", isOn: $alerts.prefs.urgent)
-            if alerts.prefs.urgent, alerts.timeSensitiveSetting == .disabled {
-                Text("Time Sensitive is off for Atlas in iOS Settings → Notifications → Atlas, so these arrive as ordinary notifications.")
-                    .font(.footnote).foregroundStyle(.orange)
-            }
-            Toggle("Today on the Lock Screen", isOn: $alerts.prefs.liveActivity)
-            if alerts.prefs.liveActivity, let error = alerts.board.error {
-                Text(error).font(.footnote).foregroundStyle(.orange)
-            }
-        } header: { Text("Getting your attention") } footer: {
-            Text("Time Sensitive: to-do, daily nudge and event alerts break through Focus and Scheduled Summary and stay at the top of the Lock Screen for an hour. Today on the Lock Screen: a Live Activity listing the to-dos due now and later today, a few at a time, moving on to the next few each time Atlas updates (every few seconds with the app open, now and then when it’s closed), with a tick on each. iOS ends a Live Activity after 8 hours; opening Atlas starts it again.")
-        }
+        } header: { Text("Snooze buttons") }
     }
 
     private var remindersSection: some View {
         Section {
             Toggle("Reminders alerts first", isOn: $alerts.prefs.remindersFirst)
-        } header: { Text("Apple Reminders") } footer: {
-            Text("On: a to-do whose reminder in your synced Reminders list has an alarm alerts from Reminders, and Atlas doesn’t alert as well; Atlas still sends its daily nudge until it’s done, and alerts for anything Reminders won’t. Reminders Atlas adds get an alarm. Off: Atlas alerts for every to-do, and reminders it adds have no alarm. Atlas never removes an alarm you set.")
-        }
+        } footer: { Text("A to-do whose reminder has an alarm alerts from Reminders, not twice.") }
     }
 
     private var serverSection: some View {
         Section {
-            Text(model.pushStatus).font(.subheadline)
-            Button("Enable push notifications") { Task { await model.enableNotifications() } }
-        } header: { Text("Push from Atlas") } footer: {
-            Text("Atlas’s server sends capture results and, when Apple push is configured on it, a silent nudge that wakes the app to sync Reminders. The alerts above don’t depend on it.")
-        }
+            LabeledContent("Push from Atlas", value: model.pushRegistered ? "On" : "Off")
+            if !model.pushRegistered {
+                Button("Turn on") { Task { await model.enableNotifications(); await model.refresh() } }
+                if model.pushStatus.hasPrefix("Push registration failed") {
+                    Text(model.pushStatus).font(.footnote).foregroundStyle(.orange)
+                }
+            }
+        } footer: { Text("Capture results, and a nudge that keeps Reminders in step.") }
     }
 
     /// A time of day stored as minutes since midnight, edited as a date.

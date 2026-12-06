@@ -44,7 +44,9 @@ final class AppModel: ObservableObject {
     private var foregroundActive = false
     private var activityTask: Task<Void, Never>?
     private var accountGeneration = UUID()
-    private var registeredPush: String?
+    @Published private var registeredPush: String?
+    /// Whether Atlas's server has this phone's push token.
+    var pushRegistered: Bool { registeredPush != nil }
 
     init() {
         api = AtlasAPI(credentials: Credentials())
@@ -123,6 +125,8 @@ final class AppModel: ObservableObject {
     private func configureSync() async {
         let generation = accountGeneration
         let scope = StateCache.scope(credentials: credentials)
+        platform.cacheScope = credentials.isConfigured ? scope : nil
+        platform.restore()
         let saved = credentials.isConfigured ? await cache.load(scope: scope) : nil
         guard generation == accountGeneration else { return }
         let projection = saved ?? MobileProjection()
