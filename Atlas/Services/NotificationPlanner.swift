@@ -44,9 +44,14 @@ struct NotificationPrefs: Codable, Equatable {
     var quietEndMinutes = 7 * 60
     var eventLeadMinutes = 15
     var snoozePresets: [SnoozePreset] = [.oneHour, .tonight, .tomorrow]
-    /// Apple Reminders also alerts (so each to-do alerts twice). Off: the app's notifications are the only alarms
-    /// and the Reminders list is a mirror.
-    var mirrorAlarms = false
+    /// Apple Reminders alerts first: a to-do whose reminder in the synced list has an alarm alerts from Reminders only,
+    /// and the app keeps its nags and the alerts Reminders won't make. Off: the app alerts for every to-do, and the
+    /// reminders it adds have no alarm. Either way, alarms already on the list are left alone.
+    var remindersFirst = true
+    /// Time Sensitive: to-do, nag and event alerts break through Focus and stay up top on the Lock Screen for an hour.
+    var urgent = true
+    /// A Live Activity on the Lock Screen and in the Dynamic Island listing the to-dos due now and later today.
+    var liveActivity = true
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -64,7 +69,10 @@ struct NotificationPrefs: Codable, Equatable {
         quietEndMinutes = try c.decodeIfPresent(Int.self, forKey: .quietEndMinutes) ?? d.quietEndMinutes
         eventLeadMinutes = try c.decodeIfPresent(Int.self, forKey: .eventLeadMinutes) ?? d.eventLeadMinutes
         snoozePresets = try c.decodeIfPresent([SnoozePreset].self, forKey: .snoozePresets) ?? d.snoozePresets
-        mirrorAlarms = try c.decodeIfPresent(Bool.self, forKey: .mirrorAlarms) ?? d.mirrorAlarms
+        // The old mirrorAlarms setting is left behind on purpose: its "off" removed alarms from the Reminders list.
+        remindersFirst = try c.decodeIfPresent(Bool.self, forKey: .remindersFirst) ?? d.remindersFirst
+        urgent = try c.decodeIfPresent(Bool.self, forKey: .urgent) ?? d.urgent
+        liveActivity = try c.decodeIfPresent(Bool.self, forKey: .liveActivity) ?? d.liveActivity
     }
 }
 
@@ -99,9 +107,10 @@ enum NotificationPlanner {
     /// How many days ahead a not-yet-due to-do gets "still not done" nags (once it's overdue, one repeating nag replaces them).
     static let futureNagDays = 3
 
+    /// `reminderAlerts`: the to-dos whose Apple Reminders copy has an alarm of its own (by Atlas item ID).
     static func plan(items: [PlatformItem]?, calendarEntries: [CalendarEntry]?, people: [PlatformItem]?,
                      prefs: NotificationPrefs, now: Date, limit: Int = NotificationPlanner.limit,
-                     calendar: Calendar = .current) -> NotificationPlan {
+                     reminderAlerts: Set<String> = [], calendar: Calendar = .current) -> NotificationPlan {
         var out: [PlannedNotification] = []
         var manages: Set<PlannedNotification.Kind> = []
         let off = !prefs.enabled
@@ -112,7 +121,7 @@ enum NotificationPlanner {
 
         if prefs.todos, let items {
             for item in items where item.type == "todo" && item.isActive {
-                out += todo(item, prefs: prefs, now: now, calendar: calendar)
+                out += todo(item, prefs: prefs, now: now, reminderAlerts: reminderAlerts, calendar: calendar)
             }
         }
         if prefs.events, let calendarEntries {
@@ -129,7 +138,8 @@ enum NotificationPlanner {
 
     // MARK: to-dos
 
-    static func todo(_ item: PlatformItem, prefs: NotificationPrefs, now: Date, calendar: Calendar) -> [PlannedNotification] {
+    static func todo(_ item: PlatformItem, prefs: NotificationPrefs, now: Date, reminderAlerts: Set<String> = [],
+                     calendar: Calendar) -> [PlannedNotification] {
         guard let base = fireDate(item, prefs: prefs, calendar: calendar) else { return [] }
         var fire = base.0
         var timed = base.1
@@ -138,36 +148,37 @@ enum NotificationPlanner {
         let title = item.title
         let alertFire = deferred(fire, prefs: prefs, calendar: calendar)
         let nagMinutes = deferredMinutes(prefs.nagMinutes, prefs: prefs)
+        let must = item.must == true
         if fire > now {
-            // Reminders owns the exact alert when it's set to alert too (mirrorAlarms).
-            if !(prefs.mirrorAlarms && item.remindAt != nil) {
+            // Reminders goes first: when its copy of this to-do will alert, the app doesn't alert as well.
+            if !(prefs.remindersFirst && reminderAlerts.contains(item.id)) {
                 out.append(PlannedNotification(id: "atlas.todo.\(item.id)", kind: .todo, title: title,
                                                body: timed ? "Reminder" : "Due today", fire: alertFire, itemID: item.id,
-                                               timeSensitive: timed || item.must == true))
+                                               timeSensitive: prefs.urgent || timed || must))
             }
-            if prefs.nagEnabled { out += futureNags(item, after: fire, nagMinutes: nagMinutes, now: now, calendar: calendar) }
+            if prefs.nagEnabled { out += futureNags(item, after: fire, nagMinutes: nagMinutes, now: now, prefs: prefs, calendar: calendar) }
         } else if prefs.nagEnabled {
             if calendar.startOfDay(for: fire) < calendar.startOfDay(for: now) {
                 out.append(PlannedNotification(id: "atlas.nag.\(item.id)", kind: .nag, title: title,
                                                body: "Not done yet · \(overdueText(fire, calendar: calendar))",
                                                fire: nextOccurrence(of: nagMinutes, after: now, calendar: calendar),
-                                               daily: true, itemID: item.id, timeSensitive: item.must == true))
+                                               daily: true, itemID: item.id, timeSensitive: prefs.urgent || must))
             } else {
-                out += futureNags(item, after: fire, nagMinutes: nagMinutes, now: now, calendar: calendar)
+                out += futureNags(item, after: fire, nagMinutes: nagMinutes, now: now, prefs: prefs, calendar: calendar)
             }
         }
         return out
     }
 
     private static func futureNags(_ item: PlatformItem, after fire: Date, nagMinutes: Int, now: Date,
-                                   calendar: Calendar) -> [PlannedNotification] {
+                                   prefs: NotificationPrefs, calendar: Calendar) -> [PlannedNotification] {
         (1...futureNagDays).compactMap { k in
             guard let day = calendar.date(byAdding: .day, value: k, to: fire) else { return nil }
             let when = at(nagMinutes, on: day, calendar)
             guard when > now else { return nil }
             return PlannedNotification(id: "atlas.nag.\(item.id).\(k)", kind: .nag, title: item.title,
                                        body: "Still not done", fire: when, itemID: item.id,
-                                       timeSensitive: item.must == true)
+                                       timeSensitive: prefs.urgent || item.must == true)
         }
     }
 
@@ -200,7 +211,7 @@ enum NotificationPlanner {
             let lead = prefs.eventLeadMinutes
             return PlannedNotification(id: "atlas.event.\(entry.id)", kind: .event, title: entry.summary ?? "Event",
                                        body: (lead > 0 ? "In \(lead) min · " : "Now · ") + start.formatted(date: .omitted, time: .shortened),
-                                       fire: fire, silent: quiet)
+                                       fire: fire, timeSensitive: prefs.urgent && !quiet, silent: quiet)
         }
     }
 
@@ -211,6 +222,27 @@ enum NotificationPlanner {
         let minutes = deferredMinutes(prefs.nagMinutes, prefs: prefs)
         return PlannedNotification(id: "atlas.people", kind: .people, title: "Time to catch up", body: names,
                                    fire: nextOccurrence(of: minutes, after: now, calendar: calendar))
+    }
+
+    // MARK: the Live Activity's list
+
+    /// The to-dos for the Lock Screen list: due now or overdue first (must-dos, then the longest waiting), then the rest
+    /// of today by time. A to-do snoozed past today, or with no time or date, isn't on it.
+    static func todayBoard(items: [PlatformItem], prefs: NotificationPrefs, now: Date,
+                           calendar: Calendar = .current) -> [TodayEntry] {
+        guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) else { return [] }
+        let entries: [TodayEntry] = items.compactMap { item in
+            guard item.type == "todo", item.isActive, let base = fireDate(item, prefs: prefs, calendar: calendar) else { return nil }
+            var at = base.0
+            if let end = snoozeEnd(item, prefs: prefs, calendar: calendar), end > now, end > at { at = end }
+            guard at < tomorrow else { return nil }
+            return TodayEntry(id: item.id, title: String(item.title.prefix(80)), at: at, due: at <= now, must: item.must == true)
+        }
+        return entries.sorted { a, b in
+            if a.due != b.due { return a.due }
+            if a.due, a.must != b.must { return a.must }
+            return (a.at, a.id) < (b.at, b.id)
+        }
     }
 
     // MARK: time helpers

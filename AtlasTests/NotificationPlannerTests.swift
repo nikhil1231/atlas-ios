@@ -15,8 +15,10 @@ final class NotificationPlannerTests: XCTestCase {
         PlatformItem(id: id, title: "Task \(id)", type: "todo", status: status, dueDate: due, remindAt: remind, must: must)
     }
     private func plan(_ items: [PlatformItem]?, prefs: NotificationPrefs = NotificationPrefs(),
-                      entries: [CalendarEntry]? = nil, people: [PlatformItem]? = nil, limit: Int = 60) -> NotificationPlan {
-        NotificationPlanner.plan(items: items, calendarEntries: entries, people: people, prefs: prefs, now: now, limit: limit, calendar: cal)
+                      entries: [CalendarEntry]? = nil, people: [PlatformItem]? = nil, limit: Int = 60,
+                      reminderAlerts: Set<String> = []) -> NotificationPlan {
+        NotificationPlanner.plan(items: items, calendarEntries: entries, people: people, prefs: prefs, now: now, limit: limit,
+                                 reminderAlerts: reminderAlerts, calendar: cal)
     }
     private func ids(_ plan: NotificationPlan) -> [String] { plan.notifications.map(\.id) }
     private func find(_ plan: NotificationPlan, _ id: String) -> PlannedNotification? { plan.notifications.first { $0.id == id } }
@@ -35,7 +37,10 @@ final class NotificationPlannerTests: XCTestCase {
         let p = plan([todo("a", due: "2026-12-05")], prefs: prefs)
         XCTAssertEqual(find(p, "atlas.todo.a")?.fire, date("2026-12-05T08:30:00Z"))
         XCTAssertEqual(find(p, "atlas.todo.a")?.body, "Due today")
-        XCTAssertEqual(find(p, "atlas.todo.a")?.timeSensitive, false)
+        XCTAssertEqual(find(p, "atlas.todo.a")?.timeSensitive, true)  // Time Sensitive is on by default
+        prefs.urgent = false
+        XCTAssertEqual(find(plan([todo("a", due: "2026-12-05")], prefs: prefs), "atlas.todo.a")?.timeSensitive, false)
+        XCTAssertEqual(find(plan([todo("a", due: "2026-12-05", must: true)], prefs: prefs), "atlas.todo.a")?.timeSensitive, true)
     }
 
     func testOverdueOnAnEarlierDayRepeatsDailyAtTheNagTime() {
@@ -116,12 +121,63 @@ final class NotificationPlannerTests: XCTestCase {
         XCTAssertEqual(plan(nil).manages, [])
     }
 
-    func testWhenRemindersAlsoAlertsItOwnsTheExactAlert() {
-        var prefs = NotificationPrefs(); prefs.mirrorAlarms = true
-        let p = plan([todo("a", remind: "2026-12-04T10:00:00Z"), todo("b", due: "2026-12-05")], prefs: prefs)
+    func testRemindersGoesFirstForTheToDosItAlertsFor() {
+        let items = [todo("a", remind: "2026-12-04T10:00:00Z"), todo("b", remind: "2026-12-04T11:00:00Z")]
+        // a's reminder has an alarm: Reminders alerts, the app only nags. b's has none: the app alerts.
+        let p = plan(items, reminderAlerts: ["a"])
         XCTAssertNil(find(p, "atlas.todo.a"))
         XCTAssertNotNil(find(p, "atlas.nag.a.1"))
         XCTAssertNotNil(find(p, "atlas.todo.b"))
+        var both = NotificationPrefs(); both.remindersFirst = false
+        XCTAssertNotNil(find(plan(items, prefs: both, reminderAlerts: ["a"]), "atlas.todo.a"))
+    }
+
+    func testEventsAreTimeSensitiveUnlessInQuietHours() {
+        let entries = [CalendarEntry(id: "e1", summary: "Coffee", start: .init(date: nil, dateTime: "2026-12-03T14:00:00Z")),
+                       CalendarEntry(id: "e4", summary: "Flight", start: .init(date: nil, dateTime: "2026-12-04T06:30:00Z"))]
+        var prefs = NotificationPrefs(); prefs.quietEnabled = true
+        let p = plan([], prefs: prefs, entries: entries)
+        XCTAssertEqual(find(p, "atlas.event.e1")?.timeSensitive, true)
+        XCTAssertEqual(find(p, "atlas.event.e4")?.timeSensitive, false)
+    }
+
+    func testTodayBoardListsWhatsDueFirstThenTheRestOfToday() {
+        var snoozedLater = todo("s", remind: "2026-12-03T08:00:00Z"); snoozedLater.snoozedUntil = "2026-12-03T17:00:00Z"
+        var snoozedTomorrow = todo("t", remind: "2026-12-03T08:00:00Z"); snoozedTomorrow.snoozedUntil = "2026-12-04"
+        let items = [todo("later", remind: "2026-12-03T15:00:00Z"),
+                     todo("old", due: "2026-12-01"),
+                     todo("must", remind: "2026-12-03T11:00:00Z", must: true),
+                     todo("morning", due: "2026-12-03"),
+                     todo("tomorrow", remind: "2026-12-04T09:00:00Z"),
+                     todo("done", remind: "2026-12-03T10:00:00Z", status: "done"),
+                     PlatformItem(id: "note", title: "Note", type: "note", status: "active", dueDate: "2026-12-03"),
+                     snoozedLater, snoozedTomorrow]
+        let board = NotificationPlanner.todayBoard(items: items, prefs: NotificationPrefs(), now: now, calendar: cal)
+        XCTAssertEqual(board.map(\.id), ["must", "old", "morning", "later", "s"])
+        XCTAssertEqual(board.map(\.due), [true, true, true, false, false])
+        XCTAssertEqual(board.first { $0.id == "s" }?.at, date("2026-12-03T17:00:00Z"))
+    }
+
+    @MainActor
+    func testTodayActivityPagesWrapRoundTheList() {
+        let entries = (0..<6).map { TodayEntry(id: "\($0)", title: "T\($0)", at: now, due: true, must: false) }
+        XCTAssertEqual(TodayActivity.page(entries, start: 0).map(\.id), ["0", "1", "2", "3"])
+        XCTAssertEqual(TodayActivity.nextStart(0, count: 6), 4)
+        XCTAssertEqual(TodayActivity.page(entries, start: 4).map(\.id), ["4", "5", "0", "1"])
+        XCTAssertEqual(TodayActivity.nextStart(4, count: 6), 2)
+        XCTAssertEqual(TodayActivity.page(Array(entries.prefix(3)), start: 0).map(\.id), ["0", "1", "2"])
+        XCTAssertEqual(TodayActivity.nextStart(0, count: 3), 0)
+        XCTAssertEqual(TodayActivity.page([], start: 2), [])
+    }
+
+    @MainActor
+    func testRemindersThatAlertAreMatchedToAtlasItemsByTheirLink() {
+        XCTAssertEqual(ReminderSync.itemID(fromLink: "https://atlas.nikhil.ing/i/abc123"), "abc123")
+        XCTAssertNil(ReminderSync.itemID(fromLink: "https://example.com/other"))
+        XCTAssertNil(ReminderSync.itemID(fromLink: nil))
+        let alerting = ReminderSync.alerting([("https://atlas.nikhil.ing/i/bins", true), ("https://atlas.nikhil.ing/i/quiet", false),
+                                              (nil, true)])
+        XCTAssertEqual(alerting, ["bins"])
     }
 
     func testEventsAlertBeforeTheyStartAndSkipAllDayAndPast() {
@@ -163,7 +219,10 @@ final class NotificationPlannerTests: XCTestCase {
         let prefs = try JSONDecoder().decode(NotificationPrefs.self, from: Data(#"{"nagMinutes": 600}"#.utf8))
         XCTAssertEqual(prefs.nagMinutes, 600)
         XCTAssertEqual(prefs.snoozePresets, [.oneHour, .tonight, .tomorrow])
-        XCTAssertFalse(prefs.mirrorAlarms)
+        XCTAssertTrue(prefs.remindersFirst && prefs.urgent && prefs.liveActivity)
+        // The old setting's "off" stripped alarms from Reminders; it doesn't carry over.
+        let old = try JSONDecoder().decode(NotificationPrefs.self, from: Data(#"{"mirrorAlarms": false}"#.utf8))
+        XCTAssertTrue(old.remindersFirst)
         let a = find(plan([todo("a", remind: "2026-12-04T10:00:00Z")]), "atlas.todo.a")!
         let b = find(plan([todo("a", remind: "2026-12-04T11:00:00Z")]), "atlas.todo.a")!
         XCTAssertNotEqual(a.signature, b.signature)

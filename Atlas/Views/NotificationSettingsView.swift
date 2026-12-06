@@ -11,6 +11,7 @@ struct NotificationSettingsView: View {
             permissionSection
             if alerts.prefs.enabled {
                 kindsSection
+                attentionSection
                 timeSection
                 nagSection
                 quietSection
@@ -110,11 +111,27 @@ struct NotificationSettingsView: View {
         }
     }
 
+    private var attentionSection: some View {
+        Section {
+            Toggle("Time Sensitive", isOn: $alerts.prefs.urgent)
+            if alerts.prefs.urgent, alerts.timeSensitiveSetting == .disabled {
+                Text("Time Sensitive is off for Atlas in iOS Settings → Notifications → Atlas, so these arrive as ordinary notifications.")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
+            Toggle("Today on the Lock Screen", isOn: $alerts.prefs.liveActivity)
+            if alerts.prefs.liveActivity, let error = alerts.board.error {
+                Text(error).font(.footnote).foregroundStyle(.orange)
+            }
+        } header: { Text("Getting your attention") } footer: {
+            Text("Time Sensitive: to-do, daily nudge and event alerts break through Focus and Scheduled Summary and stay at the top of the Lock Screen for an hour. Today on the Lock Screen: a Live Activity listing the to-dos due now and later today, a few at a time, moving on to the next few each time Atlas updates (every few seconds with the app open, now and then when it’s closed), with a tick on each. iOS ends a Live Activity after 8 hours; opening Atlas starts it again.")
+        }
+    }
+
     private var remindersSection: some View {
         Section {
-            Toggle("Reminders app also alerts", isOn: $alerts.prefs.mirrorAlarms)
+            Toggle("Reminders alerts first", isOn: $alerts.prefs.remindersFirst)
         } header: { Text("Apple Reminders") } footer: {
-            Text("Off: Atlas’s notifications are the only alerts and your Reminders list is a quiet mirror (alarms Atlas finds on it are removed). On: both alert, so a to-do with a reminder time rings twice.")
+            Text("On: a to-do whose reminder in your synced Reminders list has an alarm alerts from Reminders, and Atlas doesn’t alert as well; Atlas still sends its daily nudge until it’s done, and alerts for anything Reminders won’t. Reminders Atlas adds get an alarm. Off: Atlas alerts for every to-do, and reminders it adds have no alarm. Atlas never removes an alarm you set.")
         }
     }
 

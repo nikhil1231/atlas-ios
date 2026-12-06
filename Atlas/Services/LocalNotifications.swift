@@ -25,7 +25,21 @@ final class LocalNotifications: ObservableObject {
             Task { await reschedule() }
         }
     }
+    /// The to-dos whose Apple Reminders copy alerts by itself (Atlas item IDs), from the last Reminders sync.
+    /// With "Reminders first" on, the app doesn't alert for these as well.
+    var reminderAlerts: Set<String> {
+        didSet {
+            guard reminderAlerts != oldValue else { return }
+            UserDefaults.standard.set(Array(reminderAlerts).sorted(), forKey: Self.reminderAlertsKey)
+            Task { await reschedule() }
+        }
+    }
+    static let reminderAlertsKey = "remindersAlertingItems"
+    /// The Today Live Activity, kept in step with the same reads as the notifications.
+    let board = TodayActivity()
     @Published private(set) var authorization: UNAuthorizationStatus = .notDetermined
+    /// Whether iOS lets Atlas's Time Sensitive alerts through (Settings → Notifications → Atlas → Time Sensitive).
+    @Published private(set) var timeSensitiveSetting: UNNotificationSetting = .notSupported
     @Published private(set) var scheduled = 0
     private let center = UNUserNotificationCenter.current()
     private var inputs: (items: [PlatformItem]?, calendar: [CalendarEntry]?, people: [PlatformItem]?)?
@@ -39,6 +53,7 @@ final class LocalNotifications: ObservableObject {
         } else {
             prefs = NotificationPrefs()
         }
+        reminderAlerts = Set(UserDefaults.standard.stringArray(forKey: Self.reminderAlertsKey) ?? [])
         registerCategories()
     }
 
@@ -58,7 +73,9 @@ final class LocalNotifications: ObservableObject {
     }
 
     func refreshAuthorization() async {
-        authorization = await center.notificationSettings().authorizationStatus
+        let settings = await center.notificationSettings()
+        authorization = settings.authorizationStatus
+        timeSensitiveSetting = settings.timeSensitiveSetting
     }
 
     /// Asks iOS for permission the first time; false if it's refused or was before.
@@ -84,6 +101,7 @@ final class LocalNotifications: ObservableObject {
         let ids = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(Self.prefix) }
         center.removePendingNotificationRequests(withIdentifiers: ids)
         scheduled = 0
+        await board.end()
     }
 
     /// Coalesces: a reschedule asked for while one runs runs once more afterwards.
@@ -94,7 +112,14 @@ final class LocalNotifications: ObservableObject {
         repeat {
             rescheduleAgain = false
             await apply()
+            await updateBoard()
         } while rescheduleAgain
+    }
+
+    private func updateBoard() async {
+        if !prefs.liveActivity { await board.end(); return }
+        guard let items = inputs?.items else { return }
+        await board.update(NotificationPlanner.todayBoard(items: items, prefs: prefs, now: Date()), enabled: true)
     }
 
     private func apply() async {
@@ -108,10 +133,11 @@ final class LocalNotifications: ObservableObject {
         guard let inputs else { return }
         // Pending ones we're not planning (their data didn't load) still count against iOS's 64.
         let first = NotificationPlanner.plan(items: inputs.items, calendarEntries: inputs.calendar, people: inputs.people,
-                                             prefs: prefs, now: Date())
+                                             prefs: prefs, now: Date(), reminderAlerts: reminderAlerts)
         let kept = pending.filter { request in Self.kind(of: request.identifier).map { !first.manages.contains($0) } ?? true }
         let plan = NotificationPlanner.plan(items: inputs.items, calendarEntries: inputs.calendar, people: inputs.people,
-                                            prefs: prefs, now: Date(), limit: NotificationPlanner.limit - kept.count)
+                                            prefs: prefs, now: Date(), limit: NotificationPlanner.limit - kept.count,
+                                            reminderAlerts: reminderAlerts)
         let wanted = Set(plan.notifications.map(\.id))
         let stale = pending.filter { Self.kind(of: $0.identifier).map { plan.manages.contains($0) } == true && !wanted.contains($0.identifier) }
         center.removePendingNotificationRequests(withIdentifiers: stale.map(\.identifier))
@@ -135,7 +161,9 @@ final class LocalNotifications: ObservableObject {
         content.title = item.title
         content.body = item.body
         content.sound = item.silent ? nil : .default
-        content.threadIdentifier = "atlas-" + item.kind.rawValue
+        // Each to-do (and event) in its own stack, so one doesn't hide behind the others.
+        content.threadIdentifier = item.itemID.map { "atlas-item-\($0)" } ?? item.id
+        content.relevanceScore = item.timeSensitive ? 1 : 0.5
         content.categoryIdentifier = item.itemID != nil ? Self.todoCategory : Self.plainCategory
         content.interruptionLevel = item.silent ? .passive : (item.timeSensitive ? .timeSensitive : .active)
         var info: [String: Any] = ["sig": item.signature, "kind": item.kind.rawValue]
@@ -187,11 +215,14 @@ final class LocalNotifications: ObservableObject {
             fields["snoozed_until"] = ISO8601DateFormatter().string(from: until)
         } else { return }
         await removeNotifications(forItem: itemID)
+        if fields["status"] != nil { await board.remove(itemID) }
         if let snoozeDate {
             // Right away, even offline; the next read of Atlas replaces it with the planned one.
             let content = UNMutableNotificationContent()
             content.title = title; content.body = "Snoozed"; content.sound = .default
             content.categoryIdentifier = Self.todoCategory
+            content.threadIdentifier = "atlas-item-\(itemID)"
+            if prefs.urgent { content.interruptionLevel = .timeSensitive }
             content.userInfo = ["item_id": itemID, "kind": "todo", "sig": "snooze"]
             let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: snoozeDate)
             try? await center.add(UNNotificationRequest(identifier: "atlas.todo.\(itemID)", content: content,

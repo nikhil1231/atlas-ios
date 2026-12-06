@@ -28,6 +28,8 @@ final class ForegroundNotificationPolicy {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        // The Live Activity's tick button runs in this process, possibly with no scene: it reaches the board through here.
+        TodayActivityHook.handler = { itemID in await AppModel.shared.alerts.board.remove(itemID) }
         BackgroundRefresh.register { AppModel.shared }
         BackgroundRefresh.schedule()  // not only when the app is left: a launch from a push or a task also queues the next one
         return true

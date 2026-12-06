@@ -6,6 +6,7 @@ import WidgetKit
 struct AtlasWidgetsBundle: WidgetBundle {
     var body: some Widget {
         AtlasLiveActivity()
+        AtlasTodayLiveActivity()
         TodayWidget()
         FocusWidget()
         if #available(iOS 18.0, *) { TalkControl() }
@@ -77,5 +78,76 @@ struct AtlasLiveActivity: Widget {
         case "cancelled": "Cancelled"
         default: "Needs attention"
         }
+    }
+}
+
+/// The Today Live Activity: the to-dos due now and later today, a few at a time, each with a tick.
+struct AtlasTodayLiveActivity: Widget {
+    private let accent = Color(red: 0.788, green: 0.639, blue: 0.435)
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: AtlasTodayAttributes.self) { context in
+            VStack(alignment: .leading, spacing: 6) {
+                header(context.state)
+                ForEach(context.state.shown) { entry in row(entry) }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .activityBackgroundTint(Color(red: 0.102, green: 0.098, blue: 0.086))
+            .activitySystemActionForegroundColor(accent)
+            .widgetURL(URL(string: "atlas://today"))
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) { Label("today", systemImage: "checklist").font(.headline).foregroundStyle(accent) }
+                DynamicIslandExpandedRegion(.trailing) { Text(position(context.state)).font(.caption).foregroundStyle(.secondary) }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(context.state.shown.prefix(3)) { entry in row(entry) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } compactLeading: {
+                Image(systemName: "checklist").foregroundStyle(accent)
+            } compactTrailing: {
+                Text("\(context.state.dueCount > 0 ? context.state.dueCount : context.state.total)")
+                    .monospacedDigit().foregroundStyle(context.state.dueCount > 0 ? accent : .secondary)
+            } minimal: {
+                Image(systemName: "checklist").foregroundStyle(accent)
+            }
+            .widgetURL(URL(string: "atlas://today")).keylineTint(accent)
+        }
+    }
+
+    private func header(_ state: AtlasTodayAttributes.ContentState) -> some View {
+        HStack {
+            Text("atlas · today").font(.caption.bold()).foregroundStyle(.secondary)
+            Spacer()
+            if state.dueCount > 0 { Text("\(state.dueCount) due").font(.caption.bold()).foregroundStyle(accent) }
+            if state.total > state.shown.count { Text(position(state)).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func row(_ entry: TodayEntry) -> some View {
+        HStack(spacing: 10) {
+            Button(intent: CompleteTodayIntent(itemID: entry.id)) {
+                Image(systemName: "circle").font(.body).foregroundStyle(entry.due ? accent : .secondary)
+            }.buttonStyle(.plain)
+            Text(entry.title).font(.system(.subheadline, design: .serif)).lineLimit(1)
+                .foregroundStyle(entry.due ? .primary : .secondary)
+            if entry.must { Image(systemName: "exclamationmark").font(.caption.bold()).foregroundStyle(accent) }
+            Spacer(minLength: 4)
+            Text(when(entry)).font(.caption).monospacedDigit().foregroundStyle(entry.due ? accent : .secondary)
+        }
+    }
+
+    /// "1–4 of 9": which of the list is showing.
+    private func position(_ state: AtlasTodayAttributes.ContentState) -> String {
+        guard state.total > state.shown.count else { return "\(state.total)" }
+        let first = state.start + 1, last = (state.start + state.shown.count - 1) % state.total + 1
+        return "\(first)–\(last) of \(state.total)"
+    }
+
+    private func when(_ entry: TodayEntry) -> String {
+        if entry.at < Calendar.current.startOfDay(for: Date()) {
+            return "since " + entry.at.formatted(.dateTime.weekday(.abbreviated))
+        }
+        return entry.at.formatted(date: .omitted, time: .shortened)
     }
 }

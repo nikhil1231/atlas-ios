@@ -54,7 +54,8 @@ final class AppModel: ObservableObject {
             Task { await engine?.merge(request) }
         }
         reminders.api = { [weak self] in self?.credentials.isConfigured == true ? self?.api : nil }
-        reminders.alarms = { [weak self] in self?.alerts.prefs.mirrorAlarms ?? false }
+        reminders.alarms = { [weak self] in self?.alerts.prefs.remindersFirst ?? true }
+        reminders.onAlerting = { [weak self] ids in self?.alerts.reminderAlerts = ids }
         reminders.ownsMorning = { [weak self] in self?.alerts.ownsDailyNudge ?? false }
         platform.onRefreshed = { [weak self] in
             guard let self else { return }

@@ -65,7 +65,10 @@ final class ReminderSync: ObservableObject {
     @Published private(set) var authorized = false
     @Published private(set) var lists: [EKCalendar] = []
     @Published var enabled: Bool {
-        didSet { UserDefaults.standard.set(enabled, forKey: Self.enabledKey); status = enabled ? "Waiting to sync" : "Off" }
+        didSet {
+            UserDefaults.standard.set(enabled, forKey: Self.enabledKey); status = enabled ? "Waiting to sync" : "Off"
+            if !enabled { onAlerting?([]) }  // nothing on the phone alerts for Atlas now: the app alerts for everything
+        }
     }
     @Published var listID: String? {
         didSet { UserDefaults.standard.set(listID, forKey: Self.listKey) }
@@ -77,8 +80,10 @@ final class ReminderSync: ObservableObject {
     private var lastAttempt = Date.distantPast
     private var writing = false
     var api: (() -> AtlasAPI?)?
-    /// Whether Reminders should also alert (the app's own notifications are the alarms otherwise).
-    var alarms: () -> Bool = { false }
+    /// Whether reminders Atlas adds or moves get an alarm ("Reminders first"). Alarms already on the list are never removed.
+    var alarms: () -> Bool = { true }
+    /// After each sync: the Atlas to-dos (by item ID) whose reminder will alert by itself, so the app needn't as well.
+    var onAlerting: ((Set<String>) -> Void)?
     /// Whether the app sends the daily overdue nudge itself, so the server's summary is left out of the sync.
     var ownsMorning: () -> Bool = { false }
     static let enabledKey = "remindersSyncEnabled"
@@ -86,6 +91,8 @@ final class ReminderSync: ObservableObject {
     static let lastSyncKey = "remindersLastSync"
     static let lastAttemptKey = "remindersLastAttempt"
     static let statusKey = "remindersStatus"
+    /// Set once the alarms an earlier version removed from the list have been put back.
+    static let restoredKey = "remindersAlarmsRestored"
 
     init() {
         enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
@@ -169,6 +176,8 @@ final class ReminderSync: ObservableObject {
             let response = try await api.syncReminders(lines.map(\.line), trigger: trigger, morning: !ownsMorning())
             if let error = response.error { throw APIError(message: error) }
             try apply(response, open: open, list: list)
+            let after = await fetch(store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: [list]))
+            onAlerting?(Self.alerting(after.map { (link: $0.url?.absoluteString, hasAlarms: $0.hasAlarms) }))
             lastSync = Date()
             UserDefaults.standard.set(lastSync, forKey: Self.lastSyncKey)
             record(response.changes.isEmpty ? "Up to date" : response.changes.joined(separator: "\n"))
@@ -184,6 +193,17 @@ final class ReminderSync: ObservableObject {
                      url: reminder.url?.absoluteString, title: reminder.title ?? "")
     }
 
+    /// Atlas's links look like `https://…/i/<item ID>`.
+    static func itemID(fromLink link: String?) -> String? {
+        guard let link, let range = link.range(of: #"/i/([A-Za-z0-9]+)"#, options: .regularExpression) else { return nil }
+        return String(link[range].dropFirst(3))
+    }
+
+    /// The item IDs of open reminders (their link, and whether they have an alarm) that will alert by themselves.
+    static func alerting(_ reminders: [(link: String?, hasAlarms: Bool)]) -> Set<String> {
+        Set(reminders.compactMap { $0.hasAlarms ? itemID(fromLink: $0.link) : nil })
+    }
+
     private func fetch(_ predicate: NSPredicate) async -> [EKReminder] {
         await withCheckedContinuation { continuation in
             store.fetchReminders(matching: predicate) { continuation.resume(returning: $0 ?? []) }
@@ -194,11 +214,13 @@ final class ReminderSync: ObservableObject {
         writing = true
         defer { writing = false }
         var dirty = false
-        let wantsAlarms = alarms()
+        // An earlier version took the alarms off Atlas's reminders. Put them back once, on the ones still to come.
+        let restore = alarms() && !UserDefaults.standard.bool(forKey: Self.restoredKey)
         for reminder in open {
-            // The app's notifications are the alarms: the Reminders copy is a mirror, so it mustn't alert as well.
-            if !wantsAlarms, reminder.hasAlarms, response.edits[Self.line(for: reminder).editKey] == nil {
-                reminder.alarms?.forEach { reminder.removeAlarm($0) }
+            if restore, !reminder.hasAlarms, Self.itemID(fromLink: reminder.url?.absoluteString) != nil,
+               let parts = reminder.dueDateComponents, parts.hour != nil,
+               let due = Calendar.current.date(from: parts), due > Date() {
+                reminder.addAlarm(EKAlarm(absoluteDate: due))
                 try store.save(reminder, commit: false)
                 dirty = true
             }
@@ -224,13 +246,16 @@ final class ReminderSync: ObservableObject {
             dirty = true
         }
         if dirty { try store.commit() }
+        if restore { UserDefaults.standard.set(true, forKey: Self.restoredKey) }
     }
 
     private func setDue(_ reminder: EKReminder, minutes: Int) {
         let due = Date().addingTimeInterval(TimeInterval(max(0, minutes) * 60))
         reminder.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: due)
+        // A reminder that had an alarm keeps one, at its new time.
+        let hadAlarm = reminder.hasAlarms
         reminder.alarms?.forEach { reminder.removeAlarm($0) }
-        if alarms() { reminder.addAlarm(EKAlarm(absoluteDate: due)) }
+        if hadAlarm || alarms() { reminder.addAlarm(EKAlarm(absoluteDate: due)) }
     }
 
     private func notify(_ text: String) async {

@@ -34,10 +34,22 @@ Xcode 15+ with a suitable iOS SDK. No third-party iOS dependencies or local back
   nag time, default time, quiet hours, which kinds, snooze presets and a permission row are all there. iOS keeps
   64 pending notifications, so the soonest are scheduled and topped up on every read (open, `/events`,
   background refresh, silent push).
+  They're **Time Sensitive** (to-dos, nudges and events), so they break through Focus and Scheduled Summary and stay
+  at the top of the Lock Screen for an hour, and each to-do has its own stack rather than one "Atlas" pile. That needs
+  the `com.apple.developer.usernotifications.time-sensitive` entitlement (in `Config/Atlas.entitlements`) and Time
+  Sensitive Notifications on for Atlas in iOS Settings.
+- **Today on the Lock Screen** (Settings → Notifications): a Live Activity listing the to-dos due now and later today,
+  four at a time with a tick on each. With more than four, each update moves on to the next four, so every one comes
+  round: every 15 seconds or so with the app open, and on each background refresh, silent push or notification button
+  when it isn't (iOS doesn't let a Live Activity change by itself). iOS ends a Live Activity after 8 hours and only lets
+  one start in the foreground, so opening Atlas starts it again. Off by its switch; it's separate from the per-request
+  Live Activities.
 - **Apple Reminders sync** (Settings → Reminders): EventKit does what the Atlas Sync Shortcut did,
   both ways, on every open, whenever Reminders changes, straight after a capture, in the background and when
-  Atlas's server sends a silent push. The list is a mirror without alarms (the app's notifications alert), unless
-  "Reminders app also alerts" is on. Settings shows when it last tried.
+  Atlas's server sends a silent push. **Reminders alerts first**: a to-do whose reminder on the list has an alarm
+  alerts from Reminders, and the app doesn't alert as well (it still nags until it's done, and alerts for anything
+  Reminders won't). Reminders Atlas adds get an alarm, and the sync never removes one. Turned off, the app alerts for
+  every to-do and new reminders have no alarm. Settings shows when it last tried.
 - Voice, text capture, Activity, the notification inbox and Live Activities, as before.
 
 Direct changes go through `POST /api/mobile/operations` and live updates through
